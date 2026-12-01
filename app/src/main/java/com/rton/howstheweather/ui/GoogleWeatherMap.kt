@@ -101,6 +101,7 @@ internal fun GoogleWeatherMap(
     weatherLayers: List<WeatherTileLayer>,
     bottomContentPadding: Dp,
     onLongPress: (GeoPoint) -> Unit,
+    onTap: ((GeoPoint) -> Unit)?,
     onMapLoaded: () -> Unit,
     onCameraIdle: (MapCameraPosition) -> Unit,
     typhoon: TyphoonMapLayer?,
@@ -173,6 +174,8 @@ internal fun GoogleWeatherMap(
             tiltGesturesEnabled = false,
         ),
         onMapLongClick = { onLongPress(GeoPoint(it.latitude, it.longitude)) },
+        onMapClick = { onTap?.invoke(GeoPoint(it.latitude, it.longitude)) },
+        onPOIClick = { onTap?.invoke(GeoPoint(it.latLng.latitude, it.latLng.longitude)) },
         onMapLoaded = {
             baseMapLoaded = true
             onMapLoaded()

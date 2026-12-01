@@ -27,13 +27,10 @@ class CwaAreaForecastParser {
         sourceId: String,
         countyName: String,
         now: Instant = Instant.now(),
+        districtName: String? = null,
     ): AreaForecast? {
-        val root = JSONObject(json)
-        val location = locationObjects(root)
-            .minByOrNull { distanceKm(target, it.coordinate()) }
-            ?: return null
+        val location = findLocation(json, target, districtName) ?: return null
         val areaCoordinate = location.coordinate()
-        if (distanceKm(target, areaCoordinate) > MAX_DISTRICT_DISTANCE_KM) return null
 
         val elements = objects(location.opt("WeatherElement"))
             .associateBy { it.optString("ElementName") }
@@ -97,13 +94,10 @@ class CwaAreaForecastParser {
         sourceId: String,
         countyName: String,
         now: Instant = Instant.now(),
+        districtName: String? = null,
     ): AreaForecast? {
-        val root = JSONObject(json)
-        val location = locationObjects(root)
-            .minByOrNull { distanceKm(target, it.coordinate()) }
-            ?: return null
+        val location = findLocation(json, target, districtName) ?: return null
         val areaCoordinate = location.coordinate()
-        if (distanceKm(target, areaCoordinate) > MAX_DISTRICT_DISTANCE_KM) return null
 
         val elements = objects(location.opt("WeatherElement"))
             .associateBy { it.optString("ElementName") }
@@ -170,6 +164,13 @@ class CwaAreaForecastParser {
     private fun locationObjects(root: JSONObject): List<JSONObject> {
         val records = root.getJSONObject("records")
         return objects(records.opt("Locations")).flatMap { group -> objects(group.opt("Location")) }
+    }
+
+    private fun findLocation(json: String, target: GeoPoint, districtName: String?): JSONObject? {
+        val locations = locationObjects(JSONObject(json))
+        if (districtName != null) return locations.firstOrNull { it.optString("LocationName") == districtName }
+        return locations.minByOrNull { distanceKm(target, it.coordinate()) }
+            ?.takeIf { distanceKm(target, it.coordinate()) <= MAX_DISTRICT_DISTANCE_KM }
     }
 
     private fun hourlyValues(element: JSONObject, valueName: String): Map<Instant, Int> =

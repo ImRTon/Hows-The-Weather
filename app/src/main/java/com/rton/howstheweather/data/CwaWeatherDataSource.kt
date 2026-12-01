@@ -5,6 +5,7 @@ import com.rton.howstheweather.diagnostics.StartupDiagnostics
 import com.rton.howstheweather.domain.ForecastPoint
 import com.rton.howstheweather.domain.AreaForecast
 import com.rton.howstheweather.domain.CurrentWeatherObservation
+import com.rton.howstheweather.domain.ForecastRegion
 import com.rton.howstheweather.domain.GeoPoint
 import com.rton.howstheweather.domain.TropicalCyclone
 import com.rton.howstheweather.domain.WeatherGrid
@@ -171,18 +172,11 @@ class CwaWeatherDataSource(
     override suspend fun loadRegionalRadar(): WeatherGrid =
         fetchRadarFrame(LOCAL_RADAR_DATASET_ID, RADAR_LOCAL_SAMPLE_SIZE)
 
-    override suspend fun loadAreaForecast(target: GeoPoint): AreaForecast? = coroutineScope {
-        val counties = forecastCountyLocations()
-        val candidates = counties
-            .mapNotNull { county ->
-                COUNTY_THREE_DAY_DATASET_IDS[county.name]?.let { datasetId -> Triple(county, datasetId, areaForecastParser.distanceKm(target, county.coordinate)) }
-            }
-            .sortedBy { it.third }
-            .take(COUNTY_CANDIDATE_COUNT)
-            .filter { it.third <= MAX_COUNTY_DISTANCE_KM }
+    override suspend fun loadAreaForecast(target: GeoPoint, region: ForecastRegion?): AreaForecast? = coroutineScope {
+        val candidates = forecastCountyDatasets(target, region, COUNTY_THREE_DAY_DATASET_IDS)
         if (candidates.isEmpty()) return@coroutineScope null
 
-        val results = candidates.map { (county, datasetId) ->
+        val results = candidates.map { (countyName, datasetId) ->
             async(Dispatchers.IO) {
                 catchingCancellable {
                     fetchRestJson(datasetId, AREA_FORECAST_MAX_AGE) { json ->
@@ -190,7 +184,8 @@ class CwaWeatherDataSource(
                             json = json,
                             target = target,
                             sourceId = datasetId,
-                            countyName = county.name,
+                            countyName = countyName,
+                            districtName = region?.districtName,
                         )
                     }
                 }
@@ -204,20 +199,11 @@ class CwaWeatherDataSource(
         )
     }
 
-    override suspend fun loadWeeklyForecast(target: GeoPoint): AreaForecast? = coroutineScope {
-        val counties = forecastCountyLocations()
-        val candidates = counties
-            .mapNotNull { county ->
-                COUNTY_ONE_WEEK_DATASET_IDS[county.name]?.let { datasetId ->
-                    Triple(county, datasetId, areaForecastParser.distanceKm(target, county.coordinate))
-                }
-            }
-            .sortedBy { it.third }
-            .take(COUNTY_CANDIDATE_COUNT)
-            .filter { it.third <= MAX_COUNTY_DISTANCE_KM }
+    override suspend fun loadWeeklyForecast(target: GeoPoint, region: ForecastRegion?): AreaForecast? = coroutineScope {
+        val candidates = forecastCountyDatasets(target, region, COUNTY_ONE_WEEK_DATASET_IDS)
         if (candidates.isEmpty()) return@coroutineScope null
 
-        val results = candidates.map { (county, datasetId) ->
+        val results = candidates.map { (countyName, datasetId) ->
             async(Dispatchers.IO) {
                 catchingCancellable {
                     fetchRestJson(datasetId, WEEKLY_FORECAST_MAX_AGE) { json ->
@@ -225,7 +211,8 @@ class CwaWeatherDataSource(
                             json = json,
                             target = target,
                             sourceId = datasetId,
-                            countyName = county.name,
+                            countyName = countyName,
+                            districtName = region?.districtName,
                         )
                     }
                 }
@@ -237,6 +224,26 @@ class CwaWeatherDataSource(
             parser = areaForecastParser,
             failureMessage = "CWA 一週鄉鎮預報載入失敗",
         )
+    }
+
+    private suspend fun forecastCountyDatasets(
+        target: GeoPoint,
+        region: ForecastRegion?,
+        datasetIds: Map<String, String>,
+    ): List<Pair<String, String>> {
+        if (region != null) {
+            return listOfNotNull(datasetIds[region.countyName]?.let { region.countyName to it })
+        }
+        return forecastCountyLocations()
+            .mapNotNull { county ->
+                datasetIds[county.name]?.let { datasetId ->
+                    Triple(county.name, datasetId, areaForecastParser.distanceKm(target, county.coordinate))
+                }
+            }
+            .sortedBy { it.third }
+            .take(COUNTY_CANDIDATE_COUNT)
+            .filter { it.third <= MAX_COUNTY_DISTANCE_KM }
+            .map { (countyName, datasetId) -> countyName to datasetId }
     }
 
     private suspend fun forecastCountyLocations(): List<CwaForecastLocation> {

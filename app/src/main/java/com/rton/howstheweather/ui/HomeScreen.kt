@@ -242,6 +242,7 @@ private fun WeatherNavigationBar(
 
 @Composable
 private fun AppTopBar(state: HomeUiState, viewModel: HomeViewModel, refreshPull: MutableFloatState) {
+    val regionAtlas = rememberRegionAtlas()
     val formatter = remember { DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()) }
     val isNow = state.destination == AppDestination.NOW
     val isPrecipitation = state.destination == AppDestination.PRECIPITATION
@@ -283,34 +284,55 @@ private fun AppTopBar(state: HomeUiState, viewModel: HomeViewModel, refreshPull:
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.Default.LocationOn,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Column(
-                    modifier = Modifier.weight(1f).padding(vertical = if (growHeader) 4.dp else 0.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        state.target.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (subtitle != null) {
-                        Text(
-                            subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (!isPrecipitation && state.decision.isStale) {
-                                MaterialTheme.colorScheme.error
-                            } else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (growHeader) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
+                LocationPicker(
+                    atlas = regionAtlas,
+                    currentLocationName = state.target.displayName,
+                    onSelect = viewModel::selectRegion,
+                    modifier = Modifier.weight(1f),
+                ) { locationButton ->
+                    Row(
+                        modifier = locationButton.fillMaxWidth().heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.LocationOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
                         )
+                        Column(
+                            modifier = Modifier.weight(1f).padding(vertical = if (growHeader) 4.dp else 0.dp),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    state.target.displayName,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            if (subtitle != null) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (!isPrecipitation && state.decision.isStale) {
+                                        MaterialTheme.colorScheme.error
+                                    } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = if (growHeader) 2 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
                 if (isNow) {
@@ -1595,15 +1617,22 @@ private fun PersistentWeatherMap(state: HomeUiState, viewModel: HomeViewModel, m
     var userInitiatedLocate by remember { mutableStateOf(false) }
     var recenterRequest by remember { mutableStateOf<GeoPoint?>(null) }
     val requestDeviceLocation: (Boolean) -> Unit = { userInitiated ->
-        if (!locating) {
+        val targetAtRequest = viewModel.uiState.value.target
+        if (!locating && (userInitiated || !targetAtRequest.isManuallySelected)) {
             locating = true
             if (userInitiated) userInitiatedLocate = true
+            val targetIsUnchanged = {
+                val target = viewModel.uiState.value.target
+                target.copy(displayName = targetAtRequest.displayName) == targetAtRequest
+            }
             requestBestLocation(
                 client = fused,
                 onSuccess = { location ->
                     locating = false
                     val point = GeoPoint(location.latitude, location.longitude)
-                    if (shouldRefreshDeviceTarget(state.target, point)) {
+                    if (!targetIsUnchanged()) {
+                        userInitiatedLocate = false
+                    } else if (shouldRefreshDeviceTarget(targetAtRequest, point)) {
                         viewModel.selectTarget(point, true)
                     } else {
                         // Recenter a panned map without invalidating and
@@ -1614,7 +1643,7 @@ private fun PersistentWeatherMap(state: HomeUiState, viewModel: HomeViewModel, m
                 onFailure = { reason ->
                     locating = false
                     userInitiatedLocate = false
-                    viewModel.showMessage(reason)
+                    if (targetIsUnchanged()) viewModel.showMessage(reason)
                 },
             )
         }
@@ -1807,19 +1836,24 @@ private fun PersistentWeatherMap(state: HomeUiState, viewModel: HomeViewModel, m
         state.selectedMinute.toFloat()
     }
     var lastCameraTarget by remember { mutableStateOf(state.target) }
+    var lastRegionSelectionCount by remember { mutableIntStateOf(state.regionSelectionCount) }
     var cameraRequest by remember { mutableStateOf<MapCameraRequest?>(null) }
     var initialPositionSettled by remember { mutableStateOf(false) }
-    LaunchedEffect(state.target, recenterRequest) {
+    LaunchedEffect(state.target, state.regionSelectionCount, recenterRequest) {
+        val selectedRegionPoint = state.target.coordinate.takeIf {
+            state.regionSelectionCount != lastRegionSelectionCount && state.target.forecastRegion != null
+        }
         val request = resolveCameraRequest(
             target = state.target,
             lastCameraTarget = lastCameraTarget,
-            recenterRequest = recenterRequest,
+            recenterRequest = selectedRegionPoint ?: recenterRequest,
             currentPosition = mapCamera.position,
             mapLoaded = mapLoaded,
             userInitiatedLocate = userInitiatedLocate,
             initialPositionSettled = initialPositionSettled,
         )
         lastCameraTarget = state.target
+        lastRegionSelectionCount = state.regionSelectionCount
         if (request != null) {
             cameraRequest = request
         }
@@ -1926,6 +1960,7 @@ private fun PersistentWeatherMap(state: HomeUiState, viewModel: HomeViewModel, m
             weatherLayers = emptyList(),
             bottomContentPadding = mapBottomContentPadding,
             onLongPress = { viewModel.selectTarget(it) },
+            onTap = { viewModel.selectTarget(it) },
             onMapLoaded = {
                 if (!mapLoaded) StartupDiagnostics.end("map.visibleLoad", mapLoadStarted)
                 mapLoaded = true
@@ -2068,7 +2103,7 @@ internal fun resolveCameraRequest(
     initialPositionSettled: Boolean = true,
     durationMs: Int = DEFAULT_CAMERA_ANIMATION_DURATION_MS,
 ): MapCameraRequest? {
-    val targetChanged = target != lastCameraTarget
+    val targetChanged = target.copy(displayName = lastCameraTarget.displayName) != lastCameraTarget
     val requestedPoint = recenterRequest ?: target.coordinate.takeIf { targetChanged }
     if (requestedPoint == null) return null
     val targetZoom = if (recenterRequest != null || target.isDeviceLocation) {

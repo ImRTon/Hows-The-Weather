@@ -132,6 +132,7 @@ internal fun WeatherBaseMap(
     typhoon: TyphoonMapLayer? = null,
     airQualityStations: AirQualityStationLayer? = null,
     groundOverlays: List<WeatherGroundOverlay> = emptyList(),
+    onTap: ((GeoPoint) -> Unit)? = null,
 ) {
     // Creating the base map is the most expensive step of startup: Google Maps
     // loads its SDK module on the main thread. Let the decision card draw first,
@@ -163,6 +164,7 @@ internal fun WeatherBaseMap(
             weatherLayers = weatherLayers,
             bottomContentPadding = bottomContentPadding,
             onLongPress = onLongPress,
+            onTap = onTap,
             onMapLoaded = onMapLoaded,
             onCameraIdle = onCameraIdle,
             typhoon = typhoon,
@@ -179,6 +181,7 @@ internal fun WeatherBaseMap(
             weatherLayers = weatherLayers,
             bottomContentPadding = bottomContentPadding,
             onLongPress = onLongPress,
+            onTap = onTap,
             onMapLoaded = onMapLoaded,
             onCameraIdle = onCameraIdle,
             typhoon = typhoon,

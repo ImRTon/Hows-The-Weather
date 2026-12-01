@@ -87,6 +87,7 @@ internal fun OsmWeatherMap(
     weatherLayers: List<WeatherTileLayer>,
     bottomContentPadding: Dp,
     onLongPress: (GeoPoint) -> Unit,
+    onTap: ((GeoPoint) -> Unit)?,
     onMapLoaded: () -> Unit,
     onCameraIdle: (MapCameraPosition) -> Unit,
     typhoon: TyphoonMapLayer?,
@@ -97,6 +98,7 @@ internal fun OsmWeatherMap(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnTap by rememberUpdatedState(onTap)
     val currentOnMapLoaded by rememberUpdatedState(onMapLoaded)
     val currentOnCameraIdle by rememberUpdatedState(onCameraIdle)
     val loadingColor = MaterialTheme.colorScheme.background.toArgb()
@@ -157,7 +159,11 @@ internal fun OsmWeatherMap(
 
     DisposableEffect(mapView) {
         val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
-            override fun singleTapConfirmedHelper(point: OsmGeoPoint): Boolean = false
+            override fun singleTapConfirmedHelper(point: OsmGeoPoint): Boolean {
+                val select = currentOnTap ?: return false
+                select(GeoPoint(point.latitude, point.longitude))
+                return true
+            }
             override fun longPressHelper(point: OsmGeoPoint): Boolean {
                 currentOnLongPress(GeoPoint(point.latitude, point.longitude))
                 return true

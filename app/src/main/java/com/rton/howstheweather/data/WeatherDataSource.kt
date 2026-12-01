@@ -3,6 +3,7 @@ package com.rton.howstheweather.data
 import com.rton.howstheweather.domain.ForecastPoint
 import com.rton.howstheweather.domain.AreaForecast
 import com.rton.howstheweather.domain.CurrentWeatherObservation
+import com.rton.howstheweather.domain.ForecastRegion
 import com.rton.howstheweather.domain.GeoPoint
 import com.rton.howstheweather.domain.TropicalCyclone
 import com.rton.howstheweather.domain.WeatherGrid
@@ -92,10 +93,10 @@ interface WeatherDataSource {
     suspend fun loadRegionalRadar(): WeatherGrid? = null
 
     /** Loads target-dependent administrative-area forecast context. */
-    suspend fun loadAreaForecast(target: GeoPoint): AreaForecast? = null
+    suspend fun loadAreaForecast(target: GeoPoint, region: ForecastRegion? = null): AreaForecast? = null
 
     /** Loads the native day/night one-week administrative-area forecast. */
-    suspend fun loadWeeklyForecast(target: GeoPoint): AreaForecast? = null
+    suspend fun loadWeeklyForecast(target: GeoPoint, region: ForecastRegion? = null): AreaForecast? = null
 
     /** Loads wind independently so its persisted switch can control priority. */
     suspend fun loadWind(): WeatherWindData = WeatherWindData()

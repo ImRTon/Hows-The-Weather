@@ -137,4 +137,18 @@ class MapCameraRequestTest {
 
         assertNull("Camera should not move if already centered", request)
     }
+
+    @Test
+    fun `resolving a map selection name leaves a panned map in place`() {
+        val mapTarget = TargetLocation(taipei, "地圖選取位置", false, isManuallySelected = true)
+        val request = resolveCameraRequest(
+            target = mapTarget.copy(displayName = "臺北市中正區"),
+            lastCameraTarget = mapTarget,
+            recenterRequest = null,
+            currentPosition = MapCameraPosition(pannedTaipei, DEFAULT_MAP_ZOOM),
+            mapLoaded = true,
+        )
+
+        assertNull(request)
+    }
 }

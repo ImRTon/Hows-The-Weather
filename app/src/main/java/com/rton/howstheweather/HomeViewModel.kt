@@ -2,8 +2,10 @@ package com.rton.howstheweather
 
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import android.os.SystemClock
 import com.rton.howstheweather.diagnostics.StartupDiagnostics
+import androidx.core.os.bundleOf
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -107,7 +109,18 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
     private var awaitingDecisionForecast = false
     private var requestedHistoryKind: WeatherHistoryKind? = null
     private val presentedWeatherFrame = MutableStateFlow<WeatherFramePresentationKey?>(null)
-    private val initialTarget = TargetLocation(GeoPoint(25.0478, 121.5319), "臺北市中心", false)
+    private val initialTarget = savedStateHandle.get<Bundle>(MANUAL_TARGET_STATE_KEY)?.let { saved ->
+        val region = saved.getString("county")?.let { county ->
+            saved.getString("district")?.let { district -> ForecastRegion(county, district) }
+        }
+        TargetLocation(
+            coordinate = GeoPoint(saved.getDouble("latitude"), saved.getDouble("longitude")),
+            displayName = region?.displayName ?: "地圖選取位置",
+            isDeviceLocation = false,
+            isManuallySelected = true,
+            forecastRegion = region,
+        )
+    } ?: TargetLocation(GeoPoint(25.0478, 121.5319), "臺北市中心", false)
     private val emptyDecision = decisionEngine.loadingHourly(Instant.now())
     private val _uiState = MutableStateFlow(
         HomeUiState(
@@ -295,7 +308,7 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
                     // the restore continues and cannot overwrite a live result.
                     withTimeoutOrNull(SNAPSHOT_HEAD_START_MILLIS) { restore.await() }
                 }
-                refreshLocationDetails(_uiState.value.target.coordinate)
+                refreshLocationDetails(_uiState.value.target)
                 refreshTropicalCyclones()
 
                 val critical = withTimeoutOrNull(CRITICAL_LOAD_TIMEOUT_MILLIS) {
@@ -501,12 +514,13 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
         StartupDiagnostics.event("weather.snapshot.apply radarTime=${incoming.radar.validAt} regional=${incoming.radarRegional != null}")
         val previous = snapshot
         val loaded = incoming.preserveRegionalRadarFrom(previous)
-        val targetPoint = _uiState.value.target.coordinate
+        val target = _uiState.value.target
         val applicableAreaForecast = areaForecastForTarget(
-            target = targetPoint,
+            target = target.coordinate,
             incoming = loaded.areaForecast,
             previous = previous?.areaForecast,
             visible = _uiState.value.areaForecast,
+            region = target.forecastRegion,
         )
         val previousWind = previous?.takeIf { shouldPreserveWind(it, loaded) }
         val previousForecast = previous?.takeIf {
@@ -559,9 +573,9 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
             val selectedMinute = if (it.layers.primary == PrimaryLayer.CLOUD) 0 else
                 it.selectedMinute.coerceIn(-OBSERVATION_HISTORY_MINUTES, TIMELINE_END_MINUTE)
             it.copy(
-                target = applicableAreaForecast?.let { forecast ->
-                    it.target.copy(displayName = forecast.displayName)
-                } ?: it.target,
+                target = if (it.target.forecastRegion == null && applicableAreaForecast != null) {
+                    it.target.copy(displayName = applicableAreaForecast.displayName)
+                } else it.target,
                 decision = decisionFor(resolved, it.target.coordinate),
                 areaForecast = applicableAreaForecast,
                 areaForecastLoading = if (applicableAreaForecast != null) false else it.areaForecastLoading,
@@ -595,14 +609,38 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
 
     fun showMessage(message: String) = _uiState.update { it.copy(message = message) }
 
-    fun selectTarget(point: GeoPoint, deviceLocation: Boolean = false) {
+    fun selectTarget(point: GeoPoint, deviceLocation: Boolean = false) = selectTarget(
+        TargetLocation(
+            coordinate = point,
+            displayName = if (deviceLocation) "目前位置" else "地圖選取位置",
+            isDeviceLocation = deviceLocation,
+            isManuallySelected = !deviceLocation,
+        ),
+    )
+
+    fun selectRegion(region: ForecastRegion, point: GeoPoint) = selectTarget(
+        TargetLocation(point, region.displayName, isDeviceLocation = false, isManuallySelected = true, forecastRegion = region),
+    )
+
+    private fun selectTarget(target: TargetLocation) {
+        val point = target.coordinate
+        val region = target.forecastRegion
+        savedStateHandle[MANUAL_TARGET_STATE_KEY] = if (target.isManuallySelected) {
+            bundleOf(
+                "latitude" to point.latitude,
+                "longitude" to point.longitude,
+                "county" to region?.countyName,
+                "district" to region?.districtName,
+            )
+        } else null
         val loaded = snapshot
         currentWeatherJob?.cancel()
         areaForecastJob?.cancel()
         snapshot = loaded?.copy(areaForecast = null)
         _uiState.update {
             it.copy(
-                target = TargetLocation(point, if (deviceLocation) "目前位置" else "地圖選取位置", deviceLocation),
+                target = target,
+                regionSelectionCount = if (region == null) it.regionSelectionCount else it.regionSelectionCount + 1,
                 decision = loaded?.let { data -> decisionFor(data, point) } ?: it.decision,
                 currentWeather = null,
                 currentWeatherLoading = true,
@@ -618,17 +656,23 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
                 airQualityUnavailableReason = if (airQualitySource == null) "尚未設定 MOENV_API_KEY" else null,
             )
         }
+        val destination = _uiState.value.destination
+        if (region != null && (destination == AppDestination.SUMMARY || destination == AppDestination.FORECAST)) {
+            setMapViewport(point, DEFAULT_MAP_ZOOM)
+        }
         // Radar, forecast, and satellite observations do not depend on the
         // selected target. Location details do, so restart them even while the
         // initial critical-weather refresh is still running.
         if (loaded == null && refreshJob?.isActive != true) {
             refresh()
         } else {
-            refreshLocationDetails(point)
+            refreshLocationDetails(target)
         }
     }
 
-    private fun refreshLocationDetails(target: GeoPoint) {
+    private fun refreshLocationDetails(location: TargetLocation) {
+        val target = location.coordinate
+        val region = location.forecastRegion
         currentWeatherJob?.cancel()
         areaForecastJob?.cancel()
         _uiState.update {
@@ -676,9 +720,9 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
                     // Start the short forecast immediately so it claims the first
                     // available CWA request slot. Weekly forecast and AQI may follow.
                     val shortRequest = async(start = CoroutineStart.UNDISPATCHED) {
-                        catchingCancellable { loadAreaForecastWithRetry(target) }
+                        catchingCancellable { loadAreaForecastWithRetry(target, region) }
                     }
-                    val weeklyRequest = async { catchingCancellable { source.loadWeeklyForecast(target) } }
+                    val weeklyRequest = async { catchingCancellable { source.loadWeeklyForecast(target, region) } }
                     val airRequest = async {
                         airQualitySource?.let { source -> catchingCancellable { source.loadSnapshot(target) } }
                     }
@@ -696,9 +740,9 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
                     snapshot = snapshot?.copy(areaForecast = shortForecast)
                     _uiState.update { state ->
                         state.copy(
-                            target = shortForecast?.let { forecast ->
-                                state.target.copy(displayName = forecast.displayName)
-                            } ?: state.target,
+                            target = if (region == null && shortForecast != null) {
+                                state.target.copy(displayName = shortForecast.displayName)
+                            } else state.target,
                             areaForecast = shortForecast,
                             areaForecastLoading = false,
                             areaForecastUnavailableReason = shortFailureReason.takeIf { shortForecast == null },
@@ -760,11 +804,11 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
         }
     }
 
-    private suspend fun loadAreaForecastWithRetry(target: GeoPoint): AreaForecast? {
+    private suspend fun loadAreaForecastWithRetry(target: GeoPoint, region: ForecastRegion?): AreaForecast? {
         var firstFailure: Throwable? = null
         repeat(AREA_FORECAST_ATTEMPTS) { attempt ->
             try {
-                return source.loadAreaForecast(target)
+                return source.loadAreaForecast(target, region)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -1404,6 +1448,7 @@ class HomeViewModel(application: Application, private val savedStateHandle: Save
         const val WIND_ENABLED_STATE_KEY = "windEnabled"
         const val TYPHOON_ENABLED_STATE_KEY = "typhoonEnabled"
         const val CLOTHING_WINDOW_HOURS_STATE_KEY = "clothingWindowHours"
+        const val MANUAL_TARGET_STATE_KEY = "manualTarget"
         const val MAP_CENTER_LATITUDE_STATE_KEY = "mapCenterLatitude"
         const val MAP_CENTER_LONGITUDE_STATE_KEY = "mapCenterLongitude"
         const val MAP_ZOOM_STATE_KEY = "mapZoom"
@@ -1453,9 +1498,12 @@ internal fun areaForecastForTarget(
     incoming: AreaForecast?,
     previous: AreaForecast?,
     visible: AreaForecast?,
+    region: ForecastRegion? = null,
 ): AreaForecast? = sequenceOf(incoming, previous, visible)
     .filterNotNull()
-    .firstOrNull { it.target == target }
+    .firstOrNull {
+        it.target == target && (region == null || it.countyName == region.countyName && it.districtName == region.districtName)
+    }
 
 internal fun nextObservationFrameMinute(minute: Int): Int =
     ((Math.floorDiv(minute, OBSERVATION_FRAME_INTERVAL_MINUTES) + 1) *

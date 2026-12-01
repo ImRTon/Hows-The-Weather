@@ -324,10 +324,16 @@ enum class ThemePreference { SYSTEM, LIGHT, DARK }
 enum class AppDestination { NOW, SUMMARY, FORECAST, PRECIPITATION }
 enum class RainState { DRY, LIGHT, MODERATE, HEAVY, EXTREME, UNAVAILABLE }
 
+data class ForecastRegion(val countyName: String, val districtName: String) {
+    val displayName: String get() = countyName + districtName
+}
+
 data class TargetLocation(
     val coordinate: GeoPoint,
     val displayName: String,
     val isDeviceLocation: Boolean,
+    val isManuallySelected: Boolean = false,
+    val forecastRegion: ForecastRegion? = null,
 )
 
 data class ForecastPoint(val minutesFromNow: Int, val millimetersPerHour: Float?)
@@ -446,6 +452,7 @@ data class HomeUiState(
     val quantitativeForecastIndex: Int = 0,
     val mapCenter: GeoPoint = target.coordinate,
     val mapZoom: Float = DEFAULT_MAP_ZOOM,
+    val regionSelectionCount: Int = 0,
     val cloudCoverage: CloudCoverage = CloudCoverage.EAST_ASIA,
     val radarCoverage: RadarCoverage = RadarCoverage.WIDE,
     val radarRegionalLoading: Boolean = false,

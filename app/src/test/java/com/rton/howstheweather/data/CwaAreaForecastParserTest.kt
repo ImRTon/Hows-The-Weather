@@ -58,6 +58,19 @@ class CwaAreaForecastParserTest {
         assertEquals(25.094612, locations.last().coordinate.latitude, 0.0)
     }
 
+    @Test fun `manual district selection wins over the nearest forecast point`() {
+        val forecast = parser.nearestForecast(
+            json = fixture(),
+            target = GeoPoint(25.051608, 121.568983),
+            sourceId = "F-D0047-061",
+            countyName = "臺北市",
+            now = Instant.parse("2026-07-14T09:00:00Z"),
+            districtName = "士林區",
+        )
+
+        assertEquals("臺北市士林區", forecast?.displayName)
+    }
+
     private fun fixture() = """
         {
           "records": {
