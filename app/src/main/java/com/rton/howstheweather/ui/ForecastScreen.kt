@@ -104,6 +104,7 @@ fun SummaryScreen(
     val now = remember(state.areaForecast, state.weeklyForecast) { Instant.now() }
     val upcomingPeriods = rememberUpcomingPeriods(state.areaForecast, now)
     val clothingAdvice = rememberClothingAdvice(state, now, zone)
+    val laundryAdvice = rememberLaundryAdvice(state, now, zone)
 
     Column(
         modifier
@@ -159,6 +160,12 @@ fun SummaryScreen(
                     null
                 },
             )
+        }
+
+        if (laundryAdvice != null) {
+            ForecastSection(title = "曬衣指數", subtitle = laundryAdvice.windowLabel) {
+                LaundryAdviceCard(advice = laundryAdvice)
+            }
         }
         Spacer(Modifier.height(4.dp))
     }

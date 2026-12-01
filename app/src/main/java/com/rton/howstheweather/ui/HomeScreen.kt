@@ -250,7 +250,7 @@ private fun AppTopBar(state: HomeUiState, viewModel: HomeViewModel, refreshPull:
         state.quantitativeForecastFrames.getOrNull(state.quantitativeForecastIndex)
     } else null
     val timeContext = when (state.destination) {
-        AppDestination.SUMMARY -> "天氣概況 · 穿搭 · 空氣品質"
+        AppDestination.SUMMARY -> "天氣概況 · 穿搭 · 空氣品質 · 曬衣"
         AppDestination.FORECAST -> "逐 3 小時 · 本週日夜"
         AppDestination.PRECIPITATION -> null
         AppDestination.NOW -> when {
