@@ -72,17 +72,39 @@ class RegionBoundariesTest {
 
     @Test
     fun `drag selects above and to the left of the finger while tapping uses the contact point`() {
-        val viewport = Size(200f, 200f)
-        val camera = RegionMapCamera(Offset.Zero, 54f)
+        val viewport = Size(320f, 320f)
+        val camera = RegionMapCamera(Offset.Zero, 68f)
         val upper = square("西北區", 0f)
         val lower = square("東南區", 1f, top = 1f)
         val contact = camera.screenPoint(lower.anchor, viewport)
         val regions = listOf(upper, lower)
 
-        val cursor = regionSelectionPoint(contact, cursorOffset = Offset(36f, 54f))
+        val cursor = regionSelectionPoint(contact, cursorOffset = Offset(45f, 68f))
         assertEquals(upper, regionAtScreenPoint(cursor, camera, viewport, regions, dragging = true) { null })
         val tap = regionSelectionPoint(contact, cursorOffset = Offset.Zero)
         assertEquals(lower, regionAtScreenPoint(tap, camera, viewport, regions, dragging = false) { null })
+    }
+
+    @Test
+    fun `the arrow tip extends from the finger and points to the visible position mid animation`() {
+        val contact = Offset(200f, 200f)
+        val offset = Offset(45f, 68f)
+
+        assertEquals(contact, regionSelectionPoint(contact, offset, extension = 0f))
+        assertEquals(Offset(177.5f, 166f), regionSelectionPoint(contact, offset, extension = .5f))
+        assertEquals(Offset(155f, 132f), regionSelectionPoint(contact, offset))
+    }
+
+    @Test
+    fun `label relayout moves through the intermediate position and opacity`() {
+        val old = RegionLabelPlacement(Rect(-26f, -8f, -6f, 8f), opacity = .5f)
+        val target = RegionLabelPlacement(Rect(6f, -8f, 26f, 8f))
+
+        assertEquals(old, old.interpolateTo(target, 0f))
+        val halfway = old.interpolateTo(target, .5f)
+        assertEquals(Rect(-10f, -8f, 10f, 8f), halfway.bounds)
+        assertEquals(.75f, halfway.opacity, .001f)
+        assertEquals(target, old.interpolateTo(target, 1f))
     }
 
     private fun square(name: String, left: Float, top: Float = 0f) = RegionBoundary(

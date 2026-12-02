@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import java.io.DataInputStream
@@ -127,4 +128,12 @@ internal fun regionAtScreenPoint(
     return (if (dragging) null else captionAt(position)) ?: regions.firstOrNull { it.contains(mapPoint) }
 }
 
-internal fun regionSelectionPoint(contact: Offset, cursorOffset: Offset): Offset = contact - cursorOffset
+internal fun regionSelectionPoint(contact: Offset, cursorOffset: Offset, extension: Float = 1f): Offset =
+    contact - cursorOffset * extension
+
+internal data class RegionLabelPlacement(val bounds: Rect, val opacity: Float = 1f) {
+    fun interpolateTo(target: RegionLabelPlacement, fraction: Float): RegionLabelPlacement = RegionLabelPlacement(
+        bounds = lerp(bounds, target.bounds, fraction),
+        opacity = opacity + (target.opacity - opacity) * fraction,
+    )
+}

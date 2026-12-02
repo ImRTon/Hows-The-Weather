@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector3D
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.animateFloatAsState
@@ -34,10 +35,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,7 +51,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -67,11 +71,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.ln
 
 private val IslandCounties = listOf("澎湖縣", "金門縣", "連江縣")
 private val RemoteTownships = setOf("烏坵鄉", "東引鄉")
+private val NeedleExtensionEasing = CubicBezierEasing(.32f, .22f, .49f, 1f)
 private val CameraConverter = TwoWayConverter<RegionMapCamera, AnimationVector3D>(
     convertToVector = { AnimationVector3D(it.center.x, it.center.y, ln(it.scale)) },
     convertFromVector = { RegionMapCamera(Offset(it.v1, it.v2), exp(it.v3)) },
@@ -147,6 +154,8 @@ private fun RegionMapContent(
     val camera = remember { Animatable(fitted, CameraConverter) }
     var zoom by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    // Keep each label's offset from its map anchor fixed during a pinch.
+    var labelCamera by remember(fitted) { mutableStateOf(fitted) }
     val snapToOverview = county == null && gestureReturnedToOverview
     LaunchedEffect(fitted, snapToOverview) {
         if (snapToOverview) {
@@ -185,14 +194,16 @@ private fun RegionMapContent(
     }
     val gap = with(density) { 3.dp.toPx() }
     val gestureCamera = fitted.withGesture(viewport, zoom, pan)
-    val overviewLabelCamera = if (county == null) gestureCamera else overviewFit
-    val districtLabelCamera = if (county != null) gestureCamera else districtFit
-    val overviewLabels = remember(overviewText, overviewLabelCamera, viewport, insetHeight, currentCounty, gap) {
+    val overviewLabelCamera = if (county == null) labelCamera else overviewFit
+    val districtLabelCamera = if (county != null) labelCamera else districtFit
+    val overviewTargets = remember(overviewText, overviewLabelCamera, viewport, insetHeight, currentCounty, gap) {
         placeRegionLabels(overviewText, overviewLabelCamera, viewport, insetHeight, currentCounty, gap)
     }
-    val districtLabels = remember(districtText, districtLabelCamera, viewport, districtInset, activeDistrict, gap) {
+    val districtTargets = remember(districtText, districtLabelCamera, viewport, districtInset, activeDistrict, gap) {
         districtLabelCamera?.let { placeRegionLabels(districtText, it, viewport, districtInset, activeDistrict, gap) }.orEmpty()
     }
+    val overviewLabels by rememberRegionLabelLayout(overviewTargets)
+    val districtLabels by key(detailedCounty) { rememberRegionLabelLayout(districtTargets) }
     var lastInsets by remember { mutableStateOf(insets) }
     SideEffect {
         if (settled && insets.isNotEmpty()) lastInsets = insets
@@ -209,7 +220,6 @@ private fun RegionMapContent(
     val showInsets = insets.isNotEmpty() && settled && zoom == 1f
     val mapFrame = Rect(Offset.Zero, viewport)
     val shapes = if (county == null) mainland else districtShapes
-    val labels = if (county == null) overviewLabels else districtLabels
     val hitTest by rememberUpdatedState<(Offset, Boolean) -> RegionBoundary?> { position, dragging ->
         if (!maySelect || !mapFrame.contains(position)) {
             null
@@ -227,26 +237,41 @@ private fun RegionMapContent(
                 }
             } else null
             inset ?: regionAtScreenPoint(position, gestureCamera, viewport, shapes, dragging) { point ->
-                labels.firstOrNull { it.bounds.contains(point) }?.region
+                val labels = if (county == null) overviewLabels else districtLabels
+                labels.positioned(gestureCamera, viewport).firstOrNull {
+                    it.opacity >= .4f && it.bounds.contains(point)
+                }?.label?.region
             }
         }
     }
-    var dragContact by remember { mutableStateOf<Offset?>(null) }
-    var pointedRegion by remember { mutableStateOf<RegionBoundary?>(null) }
-    val dragging by remember { derivedStateOf { dragContact != null } }
-    val idleNameScale = animateFloatAsState(if (dragging) .80f else 1f, tween(105), label = "drag label size")
-    val cursorOffset = with(density) { Offset(36.dp.toPx(), 54.dp.toPx()) }
-    val preview by rememberUpdatedState<(Offset?) -> Unit> { position ->
-        val point = position?.let { regionSelectionPoint(it, cursorOffset) }?.takeIf { mapFrame.contains(it) }
-        dragContact = if (point != null) position else null
-        val target = point?.let { hitTest(it, true) }
-        if (pointedRegion != target) {
-            pointedRegion = target
-            onPreview(target?.name)
+    var activeDrag by remember { mutableStateOf<RegionDrag?>(null) }
+    val drag = activeDrag
+    val idleNameScale = animateFloatAsState(if (drag != null) .80f else 1f, tween(105), label = "drag label size")
+    val arrowOffset by rememberUpdatedState(with(density) { Offset(45.dp.toPx(), 68.dp.toPx()) })
+    val onPreviewChanged by rememberUpdatedState(onPreview)
+    val pointedRegion by remember {
+        derivedStateOf {
+            activeDrag?.let { hitTest(regionSelectionPoint(it.contact, arrowOffset, it.extension.value), true) }
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { pointedRegion?.name }.collect { onPreviewChanged(it) }
+    }
+    LaunchedEffect(drag) {
+        drag?.extension?.animateTo(1f, tween(265, easing = NeedleExtensionEasing))
+    }
+    val needle = remember { Path() }
+    val needleTint = lerp(colors.onSurface, colors.primary, .42f)
+    val preview: (Offset?) -> Unit = { position ->
+        if (position == null) {
+            activeDrag = null
+        } else {
+            val current = activeDrag
+            if (current == null) activeDrag = RegionDrag(position) else current.contact = position
         }
     }
     val commit by rememberUpdatedState<(Offset, Boolean) -> Unit> { position, isDrag ->
-        val point = regionSelectionPoint(position, cursorOffset = if (isDrag) cursorOffset else Offset.Zero)
+        val point = if (isDrag) regionSelectionPoint(position, arrowOffset, activeDrag?.extension?.value ?: 0f) else position
         hitTest(point, isDrag)?.let { onSelect(it.name) }
     }
     val transform by rememberUpdatedState<(Offset, Offset, Float) -> Unit> { centroid, drag, scale ->
@@ -258,6 +283,9 @@ private fun RegionMapContent(
             zoom = nextZoom
         }
     }
+    val transformFinished by rememberUpdatedState {
+        if (maySelect) labelCamera = fitted.withGesture(viewport, zoom, pan)
+    }
     Box(
         Modifier.fillMaxSize().onGloballyPositioned { mapCoordinates = it }
             .regionMapGestures(
@@ -265,6 +293,7 @@ private fun RegionMapContent(
                 onDrag = { preview(it) },
                 onRelease = { position, isDrag -> commit(position, isDrag) },
                 onTransform = { center, delta, scale -> transform(center, delta, scale) },
+                onTransformFinished = { transformFinished() },
             ),
     ) {
         Canvas(
@@ -305,21 +334,18 @@ private fun RegionMapContent(
                     drawPath(pointed.path, colors.primary, style = Stroke(1.7.dp.toPx() / rendered.scale))
                 }
             }
-            fun drawLabels(layer: List<RegionMapLabel>, alpha: Float, active: String?) {
+            fun drawLabels(layer: RegionLabelLayout, alpha: Float, active: String?) {
                 if (alpha <= 0f) return
-                val placed = if (settled && back == 0f) null else mutableListOf<Rect>()
-                layer.forEach { label ->
-                    val anchor = rendered.screenPoint(label.region.anchor, size)
-                    val bounds = label.bounds.translate(anchor - label.anchor)
-                    if (!mapFrame.overlaps(bounds) || placed?.any { it.overlaps(bounds) } == true) return@forEach
-                    placed?.add(bounds)
+                layer.positioned(rendered, size, pointed).forEach { (label, anchor, bounds, opacity) ->
                     val focused = label.region == pointed
                     val selected = focused || label.region.name == active
+                    val labelAlpha = alpha * opacity
+                    if (labelAlpha <= 0f) return@forEach
                     val offset = bounds.center - Offset(label.text.size.width / 2f, label.text.size.height / 2f)
-                    val misplaced = label.anchor != label.bounds.center
+                    val misplaced = label.placement.bounds.center.getDistance() > .5f
                     if (misplaced) {
-                        drawLine(boundary, anchor, bounds.center, strokeWidth = edgeWidth, alpha = alpha)
-                        drawCircle(boundary, edgeWidth * 1.5f, center = anchor, alpha = alpha)
+                        drawLine(boundary, anchor, bounds.center, strokeWidth = edgeWidth, alpha = labelAlpha)
+                        drawCircle(boundary, edgeWidth * 1.5f, center = anchor, alpha = labelAlpha)
                     }
                     val scale = if (focused) 1f else idleNameScale.value
                     withTransform({ scale(scale, scale, pivot = bounds.center) }) {
@@ -329,10 +355,10 @@ private fun RegionMapContent(
                                 topLeft = bounds.topLeft,
                                 size = bounds.size,
                                 cornerRadius = CornerRadius(4.dp.toPx()),
-                                alpha = alpha,
+                                alpha = labelAlpha,
                             )
                         }
-                        drawText(label.text, color = if (selected) colors.onPrimaryContainer else colors.onSurface, topLeft = offset, alpha = alpha)
+                        drawText(label.text, color = if (selected) colors.onPrimaryContainer else colors.onSurface, topLeft = offset, alpha = labelAlpha)
                     }
                 }
             }
@@ -364,12 +390,18 @@ private fun RegionMapContent(
             }
         }
         Canvas(Modifier.fillMaxSize()) {
-            dragContact?.let { contact ->
-                val center = regionSelectionPoint(contact, cursorOffset)
-                drawSelectionCursor(center, contact, colors.primary, colors.surfaceContainer)
+            activeDrag?.let { pointer ->
+                val contact = pointer.contact
+                val tip = regionSelectionPoint(contact, arrowOffset, pointer.extension.value)
+                drawSelectionNeedle(tip, contact, needle, needleTint, colors.surfaceContainer)
             }
         }
     }
+}
+
+private class RegionDrag(contact: Offset) {
+    var contact by mutableStateOf(contact)
+    val extension = Animatable(0f)
 }
 
 private fun Modifier.regionMapGestures(
@@ -377,6 +409,7 @@ private fun Modifier.regionMapGestures(
     onDrag: (Offset?) -> Unit,
     onRelease: (Offset, Boolean) -> Unit,
     onTransform: (Offset, Offset, Float) -> Unit,
+    onTransformFinished: () -> Unit,
 ): Modifier = pointerInput(enabled) {
     if (!enabled) return@pointerInput
     awaitEachGesture {
@@ -408,20 +441,41 @@ private fun Modifier.regionMapGestures(
             } while (event.changes.any { it.pressed })
         } finally {
             onDrag(null)
+            if (multiTouch) onTransformFinished()
         }
     }
 }
 
-private fun DrawScope.drawSelectionCursor(center: Offset, contact: Offset, accent: Color, background: Color) {
-    val radius = 8.5.dp.toPx()
-    val towardContact = contact - center
-    val lineStart = center + towardContact * (radius / towardContact.getDistance().coerceAtLeast(radius))
-    drawLine(background, lineStart, contact, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(accent.copy(alpha = .82f), lineStart, contact, strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
-    drawCircle(background, radius, center, style = Stroke(2.8.dp.toPx()))
-    drawCircle(accent, radius, center, style = Stroke(1.3.dp.toPx()))
-    drawCircle(background, 2.35.dp.toPx(), center)
-    drawCircle(accent, 1.55.dp.toPx(), center)
+private fun DrawScope.drawSelectionNeedle(tip: Offset, contact: Offset, needle: Path, tint: Color, background: Color) {
+    val towardContact = contact - tip
+    val length = towardContact.getDistance()
+    if (length < .5.dp.toPx()) return
+    val headLength = minOf(19.dp.toPx(), length * .68f)
+    val shoulder = headLength * .19f
+    val neck = minOf(.85.dp.toPx(), shoulder * .44f)
+    val tail = neck * .55f
+
+    // Build along one axis, with the geographic selection point at the tip.
+    needle.reset()
+    needle.moveTo(0f, 0f)
+    needle.cubicTo(headLength * .27f, -shoulder * .22f, headLength * .46f, -shoulder, headLength * .65f, -shoulder)
+    needle.cubicTo(headLength * .84f, -shoulder, headLength * .88f, -neck, headLength * 1.16f, -neck)
+    needle.lineTo(length - tail, -tail)
+    needle.quadraticTo(length, -tail, length, 0f)
+    needle.quadraticTo(length, tail, length - tail, tail)
+    needle.lineTo(headLength * 1.16f, neck)
+    needle.cubicTo(headLength * .88f, neck, headLength * .84f, shoulder, headLength * .65f, shoulder)
+    needle.cubicTo(headLength * .46f, shoulder, headLength * .27f, shoulder * .22f, 0f, 0f)
+    needle.close()
+
+    val angle = atan2(towardContact.y, towardContact.x) * 180f / PI.toFloat()
+    withTransform({
+        translate(tip.x, tip.y)
+        rotate(angle, pivot = Offset.Zero)
+    }) {
+        drawPath(needle, background, style = Stroke(1.75.dp.toPx(), join = StrokeJoin.Round))
+        drawPath(needle, tint)
+    }
 }
 
 private fun DrawScope.drawInMap(camera: RegionMapCamera, block: DrawScope.() -> Unit) {
@@ -481,9 +535,70 @@ private fun IslandMapButton(
 private data class RegionMapLabel(
     val region: RegionBoundary,
     val text: TextLayoutResult,
+    val placement: RegionLabelPlacement,
+)
+
+private data class PositionedRegionLabel(
+    val label: RegionMapLabel,
     val anchor: Offset,
     val bounds: Rect,
+    val opacity: Float,
 )
+
+@Composable
+private fun rememberRegionLabelLayout(target: List<RegionMapLabel>): State<RegionLabelLayout> {
+    val layout = remember { mutableStateOf(RegionLabelLayout(target, target)) }
+    LaunchedEffect(target) {
+        if (layout.value.target == target) return@LaunchedEffect
+        val next = RegionLabelLayout(layout.value.displayed(), target)
+        layout.value = next
+        next.progress.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+    }
+    return layout
+}
+
+private class RegionLabelLayout(from: List<RegionMapLabel>, val target: List<RegionMapLabel>) {
+    val progress = Animatable(if (from == target) 1f else 0f)
+    private val old = from.associateBy(RegionMapLabel::region)
+    private val new = target.associateBy(RegionMapLabel::region)
+    private val ordered = new.keys + old.keys
+
+    fun displayed(): List<RegionMapLabel> {
+        val fraction = progress.value
+        if (fraction == 1f) return target
+        return ordered.map { region ->
+            val previous = old[region]
+            val next = new[region]
+            val label = next ?: checkNotNull(previous)
+            val start = previous?.placement ?: label.placement.copy(opacity = 0f)
+            val end = next?.placement ?: label.placement.copy(opacity = 0f)
+            label.copy(placement = start.interpolateTo(end, fraction))
+        }
+    }
+
+    fun positioned(
+        camera: RegionMapCamera,
+        viewport: Size,
+        pointed: RegionBoundary? = null,
+    ): List<PositionedRegionLabel> {
+        val frame = Rect(Offset.Zero, viewport)
+        val positioned = mutableListOf<PositionedRegionLabel>()
+        for (label in displayed()) {
+            val anchor = camera.screenPoint(label.region.anchor, viewport)
+            val bounds = label.placement.bounds.translate(anchor)
+            if (!frame.overlaps(bounds) || label.placement.opacity <= 0f) continue
+            val covered = positioned.maxOfOrNull { other ->
+                if (!bounds.overlaps(other.bounds)) 0f else {
+                    val overlap = bounds.intersect(other.bounds)
+                    overlap.width * overlap.height / (bounds.width * bounds.height) * other.opacity
+                }
+            } ?: 0f
+            val visibility = if (label.region == pointed) 1f else (1f - covered * 1.8f).coerceAtLeast(0f)
+            positioned += PositionedRegionLabel(label, anchor, bounds, label.placement.opacity * visibility)
+        }
+        return positioned
+    }
+}
 
 private fun placeRegionLabels(
     texts: Map<RegionBoundary, TextLayoutResult>,
@@ -511,11 +626,12 @@ private fun placeRegionLabels(
             val bounds = Rect(center.x - width / 2, center.y - height / 2, center.x + width / 2, center.y + height / 2)
             bounds.takeIf {
                 frame.contains(it.topLeft) && frame.contains(it.bottomRight) && placed.none { label ->
-                    label.bounds.inflate(gap).overlaps(it) || it.contains(label.anchor)
+                    val otherAnchor = camera.screenPoint(label.region.anchor, viewport)
+                    label.placement.bounds.translate(otherAnchor).inflate(gap).overlaps(it) || it.contains(otherAnchor)
                 }
             }
         }
-        if (position != null) placed += RegionMapLabel(region, text, anchor, position)
+        if (position != null) placed += RegionMapLabel(region, text, RegionLabelPlacement(position.translate(-anchor)))
     }
     return placed
 }
