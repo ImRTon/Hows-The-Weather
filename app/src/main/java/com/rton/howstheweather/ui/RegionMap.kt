@@ -51,8 +51,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -71,14 +70,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.ln
 
 private val IslandCounties = listOf("澎湖縣", "金門縣", "連江縣")
 private val RemoteTownships = setOf("烏坵鄉", "東引鄉")
-private val NeedleExtensionEasing = CubicBezierEasing(.32f, .22f, .49f, 1f)
+private val CursorExtensionEasing = CubicBezierEasing(.24f, .32f, .38f, 1f)
 private val CameraConverter = TwoWayConverter<RegionMapCamera, AnimationVector3D>(
     convertToVector = { AnimationVector3D(it.center.x, it.center.y, ln(it.scale)) },
     convertFromVector = { RegionMapCamera(Offset(it.v1, it.v2), exp(it.v3)) },
@@ -171,7 +168,10 @@ private fun RegionMapContent(
             pan = Offset.Zero
         }
         if (camera.value != fitted) {
-            camera.animateTo(fitted, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            camera.animateTo(
+                fitted,
+                tween(durationMillis = 350, delayMillis = if (county == null) 0 else 40, easing = FastOutSlowInEasing),
+            )
         }
     }
     val settled = !camera.isRunning && camera.targetValue == fitted
@@ -179,8 +179,14 @@ private fun RegionMapContent(
     val maySelect = settled && backIdle
     val districtAlpha = animateFloatAsState(
         if (county == null) 0f else 1f,
-        tween(durationMillis = 180, delayMillis = if (county == null) 0 else 55),
+        tween(durationMillis = 200, delayMillis = if (county == null) 0 else 50),
         label = "township boundaries",
+    )
+    val movingBetweenLevels = !settled && detailedCounty != null && !snapToOverview
+    val countyOutline = animateFloatAsState(
+        if (movingBetweenLevels) .82f else 0f,
+        tween(durationMillis = if (movingBetweenLevels) 55 else 145, easing = FastOutSlowInEasing),
+        label = "county outline",
     )
     val openingNames = remember { Animatable(.78f) }
     LaunchedEffect(Unit) { openingNames.animateTo(1f, tween(115, easing = FastOutSlowInEasing)) }
@@ -246,22 +252,20 @@ private fun RegionMapContent(
     }
     var activeDrag by remember { mutableStateOf<RegionDrag?>(null) }
     val drag = activeDrag
-    val idleNameScale = animateFloatAsState(if (drag != null) .80f else 1f, tween(105), label = "drag label size")
-    val arrowOffset by rememberUpdatedState(with(density) { Offset(45.dp.toPx(), 68.dp.toPx()) })
+    val idleNameScale = animateFloatAsState(if (drag != null) .80f else 1f, tween(135), label = "drag label size")
+    val cursorOffset by rememberUpdatedState(with(density) { Offset(45.dp.toPx(), 68.dp.toPx()) })
     val onPreviewChanged by rememberUpdatedState(onPreview)
     val pointedRegion by remember {
         derivedStateOf {
-            activeDrag?.let { hitTest(regionSelectionPoint(it.contact, arrowOffset, it.extension.value), true) }
+            activeDrag?.let { hitTest(it.cursor(cursorOffset), true) }
         }
     }
     LaunchedEffect(Unit) {
         snapshotFlow { pointedRegion?.name }.collect { onPreviewChanged(it) }
     }
     LaunchedEffect(drag) {
-        drag?.extension?.animateTo(1f, tween(265, easing = NeedleExtensionEasing))
+        drag?.extension?.animateTo(1f, tween(300, easing = CursorExtensionEasing))
     }
-    val needle = remember { Path() }
-    val needleTint = lerp(colors.onSurface, colors.primary, .42f)
     val preview: (Offset?) -> Unit = { position ->
         if (position == null) {
             activeDrag = null
@@ -271,7 +275,7 @@ private fun RegionMapContent(
         }
     }
     val commit by rememberUpdatedState<(Offset, Boolean) -> Unit> { position, isDrag ->
-        val point = if (isDrag) regionSelectionPoint(position, arrowOffset, activeDrag?.extension?.value ?: 0f) else position
+        val point = if (isDrag) activeDrag?.cursor(cursorOffset) ?: position else position
         hitTest(point, isDrag)?.let { onSelect(it.name) }
     }
     val transform by rememberUpdatedState<(Offset, Offset, Float) -> Unit> { centroid, drag, scale ->
@@ -330,6 +334,16 @@ private fun RegionMapContent(
                         drawPath(region.path, boundary.copy(alpha = .7f), alpha = detail, style = Stroke(edgeWidth / rendered.scale))
                     }
                 }
+                if (detailedCounty != null && !snapToOverview) {
+                    val immediate = if (movingBetweenLevels && county != null) .42f else 0f
+                    val emphasis = maxOf(immediate, countyOutline.value, 3.2f * back) * (1f - back)
+                    if (emphasis > 0f) {
+                        drawPath(
+                            detailedCounty.outline.path, colors.primary, alpha = emphasis,
+                            style = Stroke(1.6.dp.toPx() / rendered.scale),
+                        )
+                    }
+                }
                 if (pointed != null) {
                     drawPath(pointed.path, colors.primary, style = Stroke(1.7.dp.toPx() / rendered.scale))
                 }
@@ -369,7 +383,7 @@ private fun RegionMapContent(
         AnimatedVisibility(
             visible = showInsets && backIdle,
             modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
-            enter = fadeIn(tween(110)),
+            enter = fadeIn(tween(110), initialAlpha = .78f),
             exit = fadeOut(tween(110)),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
@@ -390,10 +404,14 @@ private fun RegionMapContent(
             }
         }
         Canvas(Modifier.fillMaxSize()) {
-            activeDrag?.let { pointer ->
-                val contact = pointer.contact
-                val tip = regionSelectionPoint(contact, arrowOffset, pointer.extension.value)
-                drawSelectionNeedle(tip, contact, needle, needleTint, colors.surfaceContainer)
+            activeDrag?.let {
+                drawSelectionCursor(
+                    center = it.cursor(cursorOffset),
+                    contact = it.contact,
+                    extension = it.extension.value,
+                    accent = colors.primary,
+                    surface = colors.surface,
+                )
             }
         }
     }
@@ -402,6 +420,8 @@ private fun RegionMapContent(
 private class RegionDrag(contact: Offset) {
     var contact by mutableStateOf(contact)
     val extension = Animatable(0f)
+
+    fun cursor(offset: Offset): Offset = regionSelectionPoint(contact, offset, extension.value)
 }
 
 private fun Modifier.regionMapGestures(
@@ -419,9 +439,22 @@ private fun Modifier.regionMapGestures(
         down.consume()
         var dragging = false
         var multiTouch = currentEvent.changes.count { it.pressed } > 1
+        // Use the system's hold delay to distinguish a stationary scrub from a quick tap.
+        val holdDuration = viewConfiguration.longPressTimeoutMillis / 2L
+        var holdRemaining = holdDuration
         try {
-            do {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
+            while (true) {
+                val event = if (dragging || multiTouch) {
+                    awaitPointerEvent(PointerEventPass.Initial)
+                } else {
+                    withTimeoutOrNull(holdRemaining) { awaitPointerEvent(PointerEventPass.Initial) }
+                }
+                if (event == null) {
+                    val contact = currentEvent.changes.firstOrNull { it.id == down.id && it.pressed } ?: break
+                    dragging = true
+                    onDrag(contact.position)
+                    continue
+                }
                 if (event.changes.any { it.isConsumed }) break
                 if (event.changes.count { it.pressed } > 1) {
                     multiTouch = true
@@ -430,15 +463,17 @@ private fun Modifier.regionMapGestures(
                     if (center.isSpecified) onTransform(center, event.calculatePan(), event.calculateZoom())
                 } else if (!multiTouch) {
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    dragging = dragging || (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
                     if (change.pressed) {
+                        holdRemaining = (holdDuration - (change.uptimeMillis - down.uptimeMillis)).coerceAtLeast(0L)
+                        dragging = dragging || (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
                         if (dragging) onDrag(change.position)
                     } else if (change.previousPressed) {
                         onRelease(change.position, dragging)
                     }
                 }
                 event.changes.forEach { it.consume() }
-            } while (event.changes.any { it.pressed })
+                if (event.changes.none { it.pressed }) break
+            }
         } finally {
             onDrag(null)
             if (multiTouch) onTransformFinished()
@@ -446,36 +481,28 @@ private fun Modifier.regionMapGestures(
     }
 }
 
-private fun DrawScope.drawSelectionNeedle(tip: Offset, contact: Offset, needle: Path, tint: Color, background: Color) {
-    val towardContact = contact - tip
+private fun DrawScope.drawSelectionCursor(center: Offset, contact: Offset, extension: Float, accent: Color, surface: Color) {
+    val towardContact = contact - center
     val length = towardContact.getDistance()
     if (length < .5.dp.toPx()) return
-    val headLength = minOf(19.dp.toPx(), length * .68f)
-    val shoulder = headLength * .19f
-    val neck = minOf(.85.dp.toPx(), shoulder * .44f)
-    val tail = neck * .55f
+    val reveal = ((extension - .10f) / .64f).coerceIn(0f, 1f)
+    val radius = 9.dp.toPx() * (.68f + .32f * reveal)
+    val gap = 3.6.dp.toPx()
+    val tetherStart = center + towardContact * (minOf(length, (radius + 1.dp.toPx()) * reveal) / length)
 
-    // Build along one axis, with the geographic selection point at the tip.
-    needle.reset()
-    needle.moveTo(0f, 0f)
-    needle.cubicTo(headLength * .27f, -shoulder * .22f, headLength * .46f, -shoulder, headLength * .65f, -shoulder)
-    needle.cubicTo(headLength * .84f, -shoulder, headLength * .88f, -neck, headLength * 1.16f, -neck)
-    needle.lineTo(length - tail, -tail)
-    needle.quadraticTo(length, -tail, length, 0f)
-    needle.quadraticTo(length, tail, length - tail, tail)
-    needle.lineTo(headLength * 1.16f, neck)
-    needle.cubicTo(headLength * .88f, neck, headLength * .84f, shoulder, headLength * .65f, shoulder)
-    needle.cubicTo(headLength * .46f, shoulder, headLength * .27f, shoulder * .22f, 0f, 0f)
-    needle.close()
-
-    val angle = atan2(towardContact.y, towardContact.x) * 180f / PI.toFloat()
-    withTransform({
-        translate(tip.x, tip.y)
-        rotate(angle, pivot = Offset.Zero)
-    }) {
-        drawPath(needle, background, style = Stroke(1.75.dp.toPx(), join = StrokeJoin.Round))
-        drawPath(needle, tint)
+    drawLine(surface, tetherStart, contact, strokeWidth = 2.4.dp.toPx(), cap = StrokeCap.Round, alpha = .86f)
+    drawLine(accent, tetherStart, contact, strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round, alpha = .72f)
+    if (reveal <= 0f) return
+    fun arm(direction: Offset) {
+        val start = center + direction * gap
+        val end = center + direction * radius
+        drawLine(surface, start, end, strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round, alpha = reveal)
+        drawLine(accent, start, end, strokeWidth = 1.45.dp.toPx(), cap = StrokeCap.Round, alpha = reveal)
     }
+    arm(Offset(-1f, 0f))
+    arm(Offset(1f, 0f))
+    arm(Offset(0f, -1f))
+    arm(Offset(0f, 1f))
 }
 
 private fun DrawScope.drawInMap(camera: RegionMapCamera, block: DrawScope.() -> Unit) {

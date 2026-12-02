@@ -86,13 +86,22 @@ class RegionBoundariesTest {
     }
 
     @Test
-    fun `the arrow tip extends from the finger and points to the visible position mid animation`() {
+    fun `the crosshair selects the geography at its visible position during extension`() {
         val contact = Offset(200f, 200f)
         val offset = Offset(45f, 68f)
+        val viewport = Size(320f, 320f)
+        val camera = RegionMapCamera(Offset.Zero, 68f)
+        val nearFinger = square("近區", 0f)
+        val atFullOffset = square("遠區", -1f, top = -1f)
+        val regions = listOf(nearFinger, atFullOffset)
 
         assertEquals(contact, regionSelectionPoint(contact, offset, extension = 0f))
-        assertEquals(Offset(177.5f, 166f), regionSelectionPoint(contact, offset, extension = .5f))
-        assertEquals(Offset(155f, 132f), regionSelectionPoint(contact, offset))
+        val halfway = regionSelectionPoint(contact, offset, extension = .5f)
+        val extended = regionSelectionPoint(contact, offset)
+        assertEquals(Offset(177.5f, 166f), halfway)
+        assertEquals(Offset(155f, 132f), extended)
+        assertEquals(nearFinger, regionAtScreenPoint(halfway, camera, viewport, regions, dragging = true) { null })
+        assertEquals(atFullOffset, regionAtScreenPoint(extended, camera, viewport, regions, dragging = true) { null })
     }
 
     @Test
